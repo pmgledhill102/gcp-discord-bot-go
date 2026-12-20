@@ -547,10 +547,12 @@ The release pull request is a deliberate gate: changes collect on `main` until s
 to ship them. It is never auto-merged — the Dependabot auto-merge workflow acts only on pull
 requests opened by `dependabot[bot]`.
 
-release-please authenticates with a fine-grained personal access token, `RELEASE_PLEASE_PAT`,
-not `GITHUB_TOKEN`. GitHub starts no workflows from anything done with `GITHUB_TOKEN`, so a
-release created with it would produce a tag and no image, and report no error. The header of
-`release-please.yml` lists the permissions the token needs.
+release-please authenticates as the GitHub token broker's `release` App, not with
+`GITHUB_TOKEN`. GitHub starts no workflows from anything done with `GITHUB_TOKEN`, so a
+release created with it would produce a tag and no image, and report no error. The workflow
+exchanges its OIDC token for an hour-long App token under
+`.github/chainguard/release-please.sts.yaml`; the header of `release-please.yml` lists the
+permissions it carries.
 
 Do not push a `v*` tag by hand. It would still publish an image, but release-please would not
 know about it, and its next release pull request would propose a version from the wrong
