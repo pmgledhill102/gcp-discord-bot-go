@@ -12,19 +12,21 @@
 # tag, and the SHA is only the backstop that stops it ever re-reading history
 # from before 1.0.0.
 #
-# It authenticates with RELEASE_PLEASE_PAT, NOT GITHUB_TOKEN, and the reason is
-# the whole point of this file. GitHub raises no workflow events for anything
-# done with GITHUB_TOKEN, so a release created with it would make a tag and a
-# Release page and never run release.yml: no image, and nothing reporting an
-# error. The same rule means a release PR opened with GITHUB_TOKEN would get no
-# pull_request CI runs, so its required checks would never report and it could
-# not merge. A missing secret fails the run rather than falling back.
+# It authenticates as the GitHub token broker's release App, NOT with
+# GITHUB_TOKEN, and the reason is the whole point of this file. GitHub raises
+# no workflow events for anything done with GITHUB_TOKEN, so a release created
+# with it would make a tag and a Release page and never run release.yml: no
+# image, and nothing reporting an error. The same rule means a release PR
+# opened with GITHUB_TOKEN would get no pull_request CI runs, so its required
+# checks would never report and it could not merge. A refused token fails the
+# run rather than falling back.
 #
-# The PAT is a fine-grained token scoped to this repository alone, with
-# Contents, Pull requests and Issues read/write (Issues for the
-# `autorelease: pending` / `autorelease: tagged` labels release-please uses to
-# find its own pull requests). It needs no Workflows permission: the release PR
-# only touches CHANGELOG.md and the manifest.
+# The token is an hour-long installation token of the release App (Contents,
+# Pull requests and Issues write; Issues for the `autorelease: pending` /
+# `autorelease: tagged` labels release-please uses to find its own pull
+# requests), under .github/chainguard/release-please.sts.yaml, which admits
+# only this file on main. It needs no Workflows permission: the release PR
+# only touches CHANGELOG.md and the manifest. It replaces RELEASE_PLEASE_PAT.
 name: Release Please
 
 on:
@@ -32,8 +34,10 @@ on:
     branches: [main]
   workflow_dispatch: {}
 
-# Every write goes through the PAT, so the Actions token needs nothing.
-permissions: {}
+# Every write goes through the App token. The Actions token only asks for the
+# OIDC token the broker exchanges.
+permissions:
+  id-token: write
 
 # Serialised, not cancelled: two runs racing on the same release PR can each
 # push to its branch, and a cancelled run can stop between tagging and
@@ -49,20 +53,33 @@ jobs:
     if: github.repository == 'pmgledhill102/gcp-discord-bot-go'
     runs-on: ubuntu-latest
     steps:
-      - name: Require RELEASE_PLEASE_PAT
+      # curl reads the bearer headers from stdin (-K -), so no token is in a
+      # command line; both are masked before anything could print them.
+      - name: Token from the broker
+        id: token
         env:
-          TOKEN: ${{ secrets.RELEASE_PLEASE_PAT }}
+          BROKER_DOMAIN: github-token-broker-255182376214.europe-west2.run.app
         run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::error::RELEASE_PLEASE_PAT is not set as an Actions secret. Refusing to fall back to GITHUB_TOKEN: a release created with it does not trigger release.yml, so no image would be published."
+          set -eu
+          oidc=$(printf 'header = "Authorization: Bearer %s"\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
+            curl -sS --fail-with-body -K - "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${BROKER_DOMAIN}" | jq -r .value)
+          echo "::add-mask::$oidc"
+          body=$(printf 'header = "Authorization: Bearer %s"\n' "$oidc" |
+            curl -sS -K - -X POST "https://${BROKER_DOMAIN}/sts/exchange" \
+              --data-urlencode scope=pmgledhill102/gcp-discord-bot-go --data-urlencode identity=release-please) || true
+          token=$(printf '%s' "$body" | jq -r '.token // empty' 2>/dev/null || true)
+          if [ -z "$token" ]; then
+            echo "::error::the token broker refused, so nothing was released. Refusing to fall back to GITHUB_TOKEN, which would not trigger release.yml: $(printf '%s' "$body" | jq -r '.message // empty' 2>/dev/null || printf '%.200s' "$body")"
             exit 1
           fi
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
 
       - name: Run release-please
         id: release
         uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
-          token: ${{ secrets.RELEASE_PLEASE_PAT }}
+          token: ${{ steps.token.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 

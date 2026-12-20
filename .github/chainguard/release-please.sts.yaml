@@ -1,0 +1,20 @@
+# Release Please (.github/workflows/release-please.yml): a token of the token
+# broker's release App, to open and update the release PR and cut the release.
+# Replaces the RELEASE_PLEASE_PAT fine-grained PAT. An App token, unlike
+# GITHUB_TOKEN, raises workflow events, so the release PR gets its CI runs and
+# the release's tag runs release.yml.
+#
+# Held to that workflow on main, from a push or a dispatch. The subject is the
+# immutable form, which needs this repository opted in (it predates
+# 2026-07-15): PUT repos/{owner}/{repo}/actions/oidc/customization/sub with
+# use_immutable_subject.
+issuer: https://token.actions.githubusercontent.com
+subject: 'repo:pmgledhill102@33487571/gcp-discord-bot-go@730562150:ref:refs/heads/main'
+claim_pattern:
+  job_workflow_ref: 'pmgledhill102/gcp-discord-bot-go/\.github/workflows/release-please\.yml@refs/heads/main'
+  event_name: '(push|workflow_dispatch)'
+app: release
+permissions:
+  contents: write
+  pull_requests: write
+  issues: write
