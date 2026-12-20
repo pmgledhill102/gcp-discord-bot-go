@@ -1,17 +1,26 @@
 name: Dependabot Auto-merge
-on: pull_request
 
-# Read-only is sufficient: fetch-metadata only reads, and both writes go
-# through the PAT. Raising these grants nothing, and GitHub would still
-# refuse an Actions-token approval.
+# pull_request_target, not pull_request: the broker's trust policy accepts
+# only main's copy of this file, and on pull_request the run is the PR's own
+# head. Under pull_request_target this job holds a write token, so it must
+# never check out or run the PR's code.
+on: pull_request_target
+
+# GITHUB_TOKEN stays read-only: fetch-metadata only reads, and both writes use
+# the merger App token from the broker. Raising these grants nothing, and
+# GitHub would still refuse an Actions-token approval. id-token: write is
+# granted to the merge job alone, below: OIDC is per job, not per step, so in
+# this job any step, the third-party action included, could ask the broker.
 permissions:
   contents: read
   pull-requests: read
 
 jobs:
-  automerge:
+  evaluate:
     if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'pmgledhill102/gcp-discord-bot-go'
     runs-on: ubuntu-latest
+    outputs:
+      eligible: ${{ steps.decide.outputs.eligible }}
     steps:
       # A grouped bump whose commit message exceeds 64 KiB loses its metadata
       # block to truncation, and fetch-metadata fails. continue-on-error makes
@@ -63,22 +72,67 @@ jobs:
 
       # For a grouped PR, update-type is the LARGEST jump in the group, so a
       # group containing one major is treated as a major and skipped.
-      - name: Approve and enable auto-merge (patch/minor)
+      - name: Decide (patch/minor)
+        id: decide
         if: steps.metadata.outcome == 'success' && steps.pre_release.outputs.blocked == 'false' && (steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor')
-        env:
-          GH_TOKEN: ${{ secrets.AUTOMERGE_PAT }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error::AUTOMERGE_PAT is not set in the Dependabot secret store. Refusing to fall back to GITHUB_TOKEN: Actions may not approve pull requests, and a GITHUB_TOKEN merge does not trigger workflows that run on push to the default branch."
-            exit 1
-          fi
-          if ! gh pr review --approve "$PR_URL"; then
-            echo "::error::Approval failed with a non-empty AUTOMERGE_PAT. The most likely cause is that this repository is not on the token's selected-repositories list -- a fine-grained PAT's scope cannot be read from outside the token, so this is where a missed repo surfaces. Add ${{ github.repository }} to the AUTOMERGE_PAT repository list."
-            exit 1
-          fi
-          gh pr merge --auto --merge "$PR_URL"
+        run: echo "eligible=true" >> "$GITHUB_OUTPUT"
 
       - name: Leave majors for a human
         if: steps.metadata.outputs.update-type == 'version-update:semver-major'
         run: echo "Major update -- deliberately not auto-merged."
+
+      # The broker's policy issues a merger token only to a run Dependabot
+      # caused. Anyone else's push re-runs this workflow (the branch-update
+      # workflow's merge of main, a human's commit), and approval and
+      # auto-merge were already set on the run Dependabot caused, so there is
+      # nothing to do, and asking would only fail red.
+      - name: Leave runs Dependabot did not cause
+        if: github.actor != 'dependabot[bot]'
+        env:
+          ACTOR: ${{ github.actor }}
+        run: echo "::notice::This run was caused by ${ACTOR}, not Dependabot. The merger token is issued only to a run Dependabot caused, and approval and auto-merge were set on that run, so nothing is done here."
+
+  merge:
+    needs: evaluate
+    if: needs.evaluate.outputs.eligible == 'true' && github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    # GITHUB_TOKEN gets nothing; id-token: write lets this job ask the broker.
+    permissions:
+      id-token: write
+    steps:
+      - name: Approve and enable auto-merge
+        env:
+          BROKER_DOMAIN: github-token-broker-255182376214.europe-west2.run.app
+          OWNER: ${{ github.repository_owner }}
+          R: ${{ github.repository }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -eu
+          # Trade this job's OIDC token for a merger App token from the
+          # owner's token broker. Neither token is ever an argument: curl
+          # reads its headers from stdin, and printf is a shell builtin.
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "::error::No OIDC token for this job: it needs permissions id-token: write."
+            exit 1
+          fi
+          oidc="$(printf 'header = "Authorization: Bearer %s"\n' "${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" |
+            curl -sS --fail-with-body -K - "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${BROKER_DOMAIN}" |
+            jq -r '.value // empty')" || true
+          if [ -z "${oidc}" ]; then
+            echo "::error::GitHub issued no OIDC token for this job."
+            exit 1
+          fi
+          echo "::add-mask::${oidc}"
+          body="$(printf 'header = "Authorization: Bearer %s"\n' "${oidc}" |
+            curl -sS -K - -X POST "https://${BROKER_DOMAIN}/sts/exchange" \
+              --data-urlencode "scope=${OWNER}" --data-urlencode identity=automerge)" || true
+          GH_TOKEN="$(printf '%s' "${body}" | jq -r '.token // empty' 2>/dev/null || true)"
+          if [ -z "${GH_TOKEN}" ]; then
+            reason="$(printf '%s' "${body}" | jq -r '.message // empty' 2>/dev/null || printf '%.200s' "${body}")"
+            echo "::error::The token broker refused a merger token: ${reason}. Refusing to fall back to GITHUB_TOKEN, because Actions may not approve pull requests, and a GITHUB_TOKEN merge starts no workflow that runs on push to the default branch. Likely causes: ${R} was created before 2026-07-15 and still sends the old OIDC subject (opt it in: read GET repos/${R}/actions/oidc/customization/sub, then PUT it back with use_immutable_subject=true; use_default is required, and true keeps the default template); this run is not main's copy of .github/workflows/dependabot-auto-merge.yaml on pull_request_target, triggered by Dependabot, which the trust policy requires; or the merger App is not installed on ${R}."
+            exit 1
+          fi
+          echo "::add-mask::${GH_TOKEN}"
+          export GH_TOKEN
+          gh pr review --approve "$PR_URL"
+          gh pr merge --auto --merge "$PR_URL"

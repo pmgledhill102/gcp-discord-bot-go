@@ -7,10 +7,15 @@
 # arms its own title- and description-depth PRs, and the owner arms diff
 # depth (ADR-0025). This workflow never arms or merges anything itself.
 #
-# It authenticates with AUTOMERGE_PAT, not GITHUB_TOKEN: a push made with
-# GITHUB_TOKEN does not trigger pull_request workflows, so the required
-# checks would never run on the updated head and auto-merge would stall.
-# A missing secret fails the run rather than falling back.
+# It authenticates with a merger App token from the owner's token broker,
+# not GITHUB_TOKEN: a push made with GITHUB_TOKEN does not trigger
+# pull_request workflows, so the required checks would never run on the
+# updated head and auto-merge would stall. A refused token fails the run
+# rather than falling back.
+#
+# pull_request_target, not pull_request: the broker's trust policy accepts
+# only main's copy of this file, and on pull_request the run is the PR's own
+# head. This job holds a write token, so it must never check out PR code.
 #
 # Required on every automerge-tier repo. agentic-coding-config declares its
 # properties in home/standards/github-repo.json, keeps the installable copy in
@@ -21,7 +26,7 @@ name: Update auto-merge PRs
 on:
   push:
     branches: [main]
-  pull_request:
+  pull_request_target:
     branches: [main]
     types: [auto_merge_enabled]
   workflow_dispatch: {}
@@ -37,21 +42,47 @@ concurrency:
 jobs:
   update:
     name: Update armed PRs behind main
-    # A fork PR's run gets no secrets, and fork PRs are skipped anyway.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # A fork's branch is its author's to update, so a fork PR is skipped.
+    if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-slim
+    # GITHUB_TOKEN gets nothing; id-token: write lets the job ask the broker.
+    permissions:
+      id-token: write
     steps:
       - name: Update branches
         shell: sh
         env:
-          GH_TOKEN: ${{ secrets.AUTOMERGE_PAT }}
+          BROKER_DOMAIN: github-token-broker-255182376214.europe-west2.run.app
+          OWNER: ${{ github.repository_owner }}
           R: ${{ github.repository }}
         run: |
           set -eu
-          if [ -z "${GH_TOKEN}" ]; then
-            echo "::error::AUTOMERGE_PAT is not set as an Actions secret in ${R}; refusing to fall back to GITHUB_TOKEN, whose pushes would not trigger CI."
+          # Trade this job's OIDC token for a merger App token from the
+          # owner's token broker. Neither token is ever an argument: curl
+          # reads its headers from stdin, and printf is a shell builtin.
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "::error::No OIDC token for this job: it needs permissions id-token: write."
             exit 1
           fi
+          oidc="$(printf 'header = "Authorization: Bearer %s"\n' "${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" |
+            curl -sS --fail-with-body -K - "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${BROKER_DOMAIN}" |
+            jq -r '.value // empty')" || true
+          if [ -z "${oidc}" ]; then
+            echo "::error::GitHub issued no OIDC token for this job."
+            exit 1
+          fi
+          echo "::add-mask::${oidc}"
+          body="$(printf 'header = "Authorization: Bearer %s"\n' "${oidc}" |
+            curl -sS -K - -X POST "https://${BROKER_DOMAIN}/sts/exchange" \
+              --data-urlencode "scope=${OWNER}" --data-urlencode identity=update-auto-merge-prs)" || true
+          GH_TOKEN="$(printf '%s' "${body}" | jq -r '.token // empty' 2>/dev/null || true)"
+          if [ -z "${GH_TOKEN}" ]; then
+            reason="$(printf '%s' "${body}" | jq -r '.message // empty' 2>/dev/null || printf '%.200s' "${body}")"
+            echo "::error::The token broker refused a merger token: ${reason}. Refusing to fall back to GITHUB_TOKEN, whose pushes would not trigger CI. Likely causes: ${R} was created before 2026-07-15 and still sends the old OIDC subject (opt it in: read GET repos/${R}/actions/oidc/customization/sub, then PUT it back with use_immutable_subject=true; use_default is required, and true keeps the default template); this run is not main's copy of .github/workflows/update-auto-merge-prs.yaml on push to main, workflow_dispatch or pull_request_target, which the trust policy requires; or the merger App is not installed on ${R}."
+            exit 1
+          fi
+          echo "::add-mask::${GH_TOKEN}"
+          export GH_TOKEN
 
           prs="${RUNNER_TEMP}/prs.tsv"
           # number, head SHA, head repo ("-" when the fork is gone), armed, head branch.
@@ -59,7 +90,7 @@ jobs:
           if ! gh api --paginate "repos/${R}/pulls?state=open&base=main&per_page=100" \
             --jq '.[] | [.number, .head.sha, (.head.repo.full_name // "-"), (.auto_merge != null), .head.ref] | @tsv' \
             > "${prs}"; then
-            echo "::error::Could not list pull requests with a non-empty AUTOMERGE_PAT. The most likely cause is that ${R} is not on the token's selected-repositories list -- a fine-grained PAT's scope cannot be read from outside the token, so this is where a missed repo surfaces. Add ${R} to the AUTOMERGE_PAT repository list."
+            echo "::error::Could not list pull requests with the merger token. The most likely cause is that the merger App's installation does not include ${R}."
             exit 1
           fi
 
@@ -104,7 +135,7 @@ jobs:
             case "${err}" in
               *"expected head sha"*) ;;
               *)
-                echo "::error::#${n}: update-branch failed (was ${behind} behind main at ${sha}): ${err} (a 403/404 here can also mean ${R} is missing from the AUTOMERGE_PAT repository list, or the token lacks Workflows write when the PR touches .github/workflows/)"
+                echo "::error::#${n}: update-branch failed (was ${behind} behind main at ${sha}): ${err} (a 403/404 here can also mean the merger App's installation does not include ${R}, or the token lacks Workflows write when the PR touches .github/workflows/)"
                 failed=$((failed + 1))
                 continue
                 ;;
