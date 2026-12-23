@@ -25,10 +25,14 @@ stop covering anything. To run it locally you need an emulator:
 PUBSUB_EMULATOR_HOST=127.0.0.1:8085 go test ./...
 ```
 
-`.github/workflows/test.yml` starts one with `docker run`, not as a `services:`
+`.github/workflows/ci.yml` starts one with `docker run`, not as a `services:`
 container — a service container's `options:` are passed to `docker create` as
 flags rather than as the command, so the emulator arguments were parsed as an
 image name.
+
+Every pull request check is a step or a job in `.github/workflows/ci.yml`, and
+its `Gate` job is the one check the ruleset requires. Add a new check there and
+to the gate's `needs`, never as a workflow of its own.
 
 ## Architecture Overview
 
@@ -81,7 +85,7 @@ reads, and it must be a Conventional Commit like every commit subject: `fix:` / 
 release of their own. A breaking change labelled `fix:` releases as a patch and
 deploys itself downstream, so decide the position first and pick the type to
 match. Never push a `v*` tag by hand; merging the release PR cuts the release.
-The `Commit messages` check fails a PR containing a non-conventional subject.
+The `Conventional Commits` step of `ci.yml` fails a PR containing a non-conventional subject.
 
 **Tests assert response bodies, not only status codes**, wherever two branches
 can produce the same status. A `400` from the malformed-body branch and a `400`

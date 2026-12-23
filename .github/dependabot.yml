@@ -108,7 +108,7 @@ updates:
     # `deps`, not `docker`: release-please (#55) only cuts a release for the
     # types it knows, and a base image update changes the published image, so
     # it has to release as a patch. `docker:` would also fail the
-    # Conventional Commits check in commits.yml.
+    # Conventional Commits check in ci.yml.
     commit-message:
       prefix: "deps"
     assignees:

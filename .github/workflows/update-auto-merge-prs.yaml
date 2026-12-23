@@ -45,6 +45,7 @@ jobs:
     # A fork's branch is its author's to update, so a fork PR is skipped.
     if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-slim
+    timeout-minutes: 5
     # GITHUB_TOKEN gets nothing; id-token: write lets the job ask the broker.
     permissions:
       id-token: write

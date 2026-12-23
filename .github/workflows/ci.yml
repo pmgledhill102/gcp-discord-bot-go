@@ -1,47 +1,376 @@
 name: CI
 
+# The one pull request workflow. `Gate`, at the bottom, is the only check the
+# ruleset requires, and it passes only when every other job passed or was not
+# needed. A new check is a step or a job here, added to the gate's `needs`:
+# never a workflow of its own and never behind a `paths:` filter, because
+# neither could block a merge.
+#
+# No push trigger: the ruleset requires branches to be up to date, so a pull
+# request's last run already tested the tree that lands on main. If the ruleset
+# stops requiring that, restore `push: branches: [main]` in the same change.
 on:
-  push:
-    branches:
-      - main
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
-  gitleaks:
-    name: Gitleaks
+  checks:
+    name: Checks
     runs-on: ubuntu-latest
-    # pull-requests: read is required, not decorative. The default GITHUB_TOKEN
-    # no longer grants it, and gitleaks-action needs it in PR context to fetch
-    # the PR's commit list -- without it the first PR run fails with
-    # "403 Resource not accessible by integration". Job-level rather than
-    # workflow-level keeps it least-privilege; the other two jobs do not need it.
+    timeout-minutes: 10
     permissions:
       contents: read
+      # gitleaks-action reads the pull request's commit list, and gets a 403
+      # without this.
       pull-requests: read
+    outputs:
+      go: ${{ steps.changed.outputs.go }}
+      test: ${{ steps.changed.outputs.test }}
+      docker: ${{ steps.changed.outputs.docker }}
+      codeql: ${{ steps.changed.outputs.codeql }}
+    env:
+      # Bump VERSION and SHA256 together; the checksum is the publisher's, from
+      # actionlint_<version>_checksums.txt in the same release.
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+      # Same version as the semgrep pre-commit hook.
+      SEMGREP_VERSION: 1.176.0
     steps:
+      # Full history: the secret scans and the commit check read every commit
+      # the pull request adds.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+          persist-credentials: false
+
+      # cspell:ignore fromjson pathspec
+      - name: What changed
+        id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          # changed <job id> <git pathspec>...
+          # Only a clean "no difference" answers false. Any other event, a
+          # commit that is not a merge, or a git error answers true.
+          changed() {
+            job=$1; shift
+            answer=true
+            if [ "$EVENT" = pull_request ] &&
+               git rev-parse -q --verify 'HEAD^2' >/dev/null &&
+               git diff --quiet --no-renames 'HEAD^1' HEAD -- "$@" .github/workflows; then
+              answer=false
+            fi
+            echo "$job=$answer" | tee -a "$GITHUB_OUTPUT"
+          }
+          changed go '*.go' '*go.mod' '*go.sum' .golangci.yml
+          changed test '*.go' '*go.mod' '*go.sum'
+          # The image is built from the Go source too, and the configuration
+          # scan reads deploy/.
+          changed docker '*Dockerfile*' .dockerignore .hadolint.yaml .trivyignore deploy '*.go' '*go.mod' '*go.sum'
+          changed codeql '*.go' '*go.mod' '*go.sum'
+
+      # Every step after the first runs whatever failed before it, so one run
+      # shows every failing check, and the job still fails.
+      - name: Gitleaks
+        if: ${{ !cancelled() }}
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Same version as the gitleaks pre-commit hook.
+          GITLEAKS_VERSION: 8.30.1
 
-  cspell:
-    name: Spell Check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: streetsidesoftware/cspell-action@8b9cb07fd664a567beafb195df6be8dd0e0aa510 # v10.0.0
+      # No `base` or `head`: the action then takes both commits from the pull
+      # request. A branch name such as `main` does not resolve in a pull request
+      # checkout, and TruffleHog answers that by scanning nothing and exiting 0,
+      # which is also why --fail-on-scan-errors is here.
+      - name: TruffleHog
+        if: ${{ !cancelled() }}
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        with:
+          # The action runs the newest image unless told. Keep in step with the
+          # action's own version.
+          version: 3.100.1
+          extra_args: --fail-on-scan-errors
+
+      # Commit subjects, not the PR title: release-please reads each commit on
+      # the branch, and silently leaves out one it cannot parse, so a fix
+      # written as "Fix the crash" would never be released. The types are the
+      # ones release-please knows.
+      #
+      # It cannot catch the dangerous case, a breaking change labelled `fix:`,
+      # which would release as a patch and auto-deploy downstream. Only a
+      # reviewer can.
+      #
+      # Merge commits are skipped: they come from GitHub rather than from
+      # whoever wrote the change. GitHub's own "Revert" button writes
+      # `Revert "..."`, which fails here: reword it to `revert: ...`.
+      - name: Conventional Commits
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          pattern='^(feat|fix|perf|deps|revert|docs|style|chore|refactor|test|build|ci)(\([a-z0-9._/-]+\))?!?: .+'
+          # Assigned on its own, so a git error fails the step instead of
+          # reading as "no commits".
+          commits="$(git log --no-merges --format='%h %s' "${BASE}..${HEAD}")"
+          bad="$(printf '%s\n' "$commits" | sed '/^$/d' \
+            | grep -Ev "^[0-9a-f]+ ${pattern#^}" || true)"
+          if [ -n "$bad" ]; then
+            echo "::error::Commits whose subject is not a Conventional Commit. release-please ignores these, so they never reach a changelog or a release. See \"Commit messages decide the version\" in the README, then reword them (git rebase -i, reword):"
+            printf '%s\n' "$bad"
+            exit 1
+          fi
+          echo "Every commit subject is a Conventional Commit."
+
+      - name: Spell Check
+        if: ${{ !cancelled() }}
+        uses: streetsidesoftware/cspell-action@8b9cb07fd664a567beafb195df6be8dd0e0aa510 # v10.0.0
         with:
           files: '**/*.{md,txt,rst,yaml,yml}'
 
-  semgrep:
-    name: Semgrep
+      - name: Actionlint
+        if: ${{ !cancelled() }}
+        run: |
+          file="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$file" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$file"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$file" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+      # --error because semgrep exits 0 on findings by default.
+      - name: Semgrep
+        if: ${{ !cancelled() }}
+        run: |
+          pipx install --quiet "semgrep==${SEMGREP_VERSION}"
+          semgrep scan --config auto --error
+
+  go:
+    name: Go Lint
+    needs: checks
+    if: ${{ !cancelled() && needs.checks.outputs.go != 'false' }}
     runs-on: ubuntu-latest
-    container:
-      image: semgrep/semgrep
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # --error for the same reason as the pre-commit hook: semgrep exits 0 on
-      # findings by default, so without it this job passes regardless.
-      - run: semgrep scan --config auto --error
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          # Same version as the golangci-lint pre-commit hooks.
+          version: v2.15.0
+
+      # `stable`, deliberately NOT go.mod's version, from here on. govulncheck
+      # scans the standard library of whatever toolchain it runs under, and
+      # go.mod's `go` line is a minimum-compatibility floor rather than what
+      # this service is built with (see the Dockerfile). Scanning the floor
+      # reports every stdlib fix released since it, in a toolchain nothing
+      # ships.
+      - name: Set up Go stable
+        if: ${{ !cancelled() }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+
+      # Reachability-based: it fails only when a vulnerability is actually
+      # reachable from this code, which is the distinction Dependabot alerts
+      # cannot make. A vulnerable module nobody calls reports but does not fail.
+      - name: Govulncheck
+        if: ${{ !cancelled() }}
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+  test:
+    name: Test with Emulator
+    needs: checks
+    if: ${{ !cancelled() && needs.checks.outputs.test != 'false' }}
+    # Needs Docker, for the emulator.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PUBSUB_PROJECT_ID: test-project-id
+      PUBSUB_EMULATOR_HOST: localhost:8085
+      # The gcloud CLI and the emulator image are the same release.
+      CLOUD_SDK_VERSION: 596.0.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Set up Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        # No credentials needed for emulator interaction
+        with:
+          version: ${{ env.CLOUD_SDK_VERSION }}
+
+      # NOTE: the emulator is started here with `docker run` rather than as a
+      # `services:` container. A service container's `options:` are passed to
+      # `docker create` as flags, not as the container command, so the emulator
+      # arguments were being parsed as an image name ("beta") and the job failed
+      # before it ever ran. Service containers cannot override a command, so the
+      # emulator has to be launched explicitly.
+      - name: Start Pub/Sub emulator
+        run: |
+          docker run -d --name pubsub-emulator -p 8085:8085 \
+            "gcr.io/google.com/cloudsdktool/cloud-sdk:${CLOUD_SDK_VERSION}-emulators" \
+            gcloud beta emulators pubsub start \
+              --project=test-project-id \
+              --host-port=0.0.0.0:8085
+
+      - name: Wait for Pub/Sub emulator
+        run: |
+          echo "Waiting for Pub/Sub emulator..."
+          # Uses bash's /dev/tcp rather than nc, so the check needs nothing installed.
+          timeout 60s bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/8085) 2>/dev/null; do sleep 1; done' \
+            || { echo "Emulator did not start in time"; docker logs pubsub-emulator; exit 1; }
+          echo "Emulator ready!"
+
+      - name: Configure gcloud CLI to use the emulator
+        run: |
+          gcloud config set project test-project-id
+          gcloud config set api_endpoint_overrides/pubsub http://localhost:8085/
+          # PUBSUB_EMULATOR_HOST is honoured by the client libraries, not by the
+          # gcloud CLI: the endpoint override points gcloud at the emulator but it
+          # still refuses to run without an active account. Turn off credential
+          # lookup so the CLI can talk to the emulator unauthenticated.
+          gcloud config set auth/disable_credentials true
+
+      - name: Interact with Pub/Sub Emulator using gcloud CLI
+        run: |
+          echo "Creating topic..."
+          gcloud pubsub topics create test-topic --project=test-project-id
+
+          echo "Listing topics..."
+          gcloud pubsub topics list --project=test-project-id
+
+          echo "Publishing message..."
+          gcloud pubsub topics publish test-topic --message "Hello Emulator!" --project=test-project-id
+
+      # No PUBLIC_SIG_KEY or PUBSUB_TOPIC_NAME here any more. The package no
+      # longer configures itself at import time, so the unit tests construct a
+      # handler directly and generate their own keypair; the tests that cover
+      # ConfigFromEnv set the variables themselves with t.Setenv.
+      #
+      # PUBSUB_EMULATOR_HOST and PUBSUB_PROJECT_ID come from the job-level env
+      # above and are used by one test, TestPublishesToTopic, which exercises
+      # the real Pub/Sub publisher and creates its own topic. It skips itself
+      # when PUBSUB_EMULATOR_HOST is unset, so `go test ./...` still passes on a
+      # laptop with nothing running.
+      #
+      # -v so the log distinguishes a test that ran from one that skipped.
+      # Without it `go test` prints nothing for a skip and the package still
+      # reports "ok", which makes a silently disabled integration test
+      # indistinguishable from a passing one.
+      - name: Run Application Tests
+        run: go test -v ./...
+
+      - name: Emulator logs
+        if: always()
+        run: docker logs pubsub-emulator || true
+
+      - name: Stop Pub/Sub emulator
+        if: always()
+        run: docker rm -f pubsub-emulator || true
+
+  docker:
+    name: Docker
+    needs: checks
+    if: ${{ !cancelled() && needs.checks.outputs.docker != 'false' }}
+    # Needs Docker, for Hadolint's action and the image build.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Hadolint
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile
+
+      # Exceptions, with their reasons, are in .trivyignore.
+      - name: Scan the configuration
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scanners: misconfig
+          # The action's default is 0, which reports and never fails.
+          exit-code: '1'
+
+      - name: Build the image
+        id: build
+        if: ${{ !cancelled() }}
+        run: docker build -t gcp-discord-bot-go:scan .
+
+      - name: Scan the image
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: gcp-discord-bot-go:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+  codeql:
+    name: CodeQL
+    needs: checks
+    if: ${{ !cancelled() && needs.checks.outputs.codeql != 'false' }}
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/codeql-analysis.yml
+
+  # The one required check. GitHub counts a skipped job as passed, so this
+  # compares each result with what the detection step said it should be. Keep
+  # `always()`: a gate skipped by a cancelled run would count as passed too.
+  gate:
+    name: Gate
+    needs: [checks, go, test, docker, codeql]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed, or was not needed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          wrong=$(jq -rn 'env.NEEDS | fromjson | .checks.outputs as $changed
+            | to_entries[]
+            | (if $changed[.key] == "false" then "skipped" else "success" end) as $want
+            | select(.value.result != $want)
+            | "\(.key): \(.value.result), expected \($want)"')
+          if [ -n "$wrong" ]; then
+            echo "$wrong"
+            exit 1
+          fi

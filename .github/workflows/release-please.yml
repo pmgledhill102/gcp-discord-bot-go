@@ -52,6 +52,7 @@ jobs:
     # Forks have no secret and no reason to cut this repository's releases.
     if: github.repository == 'pmgledhill102/gcp-discord-bot-go'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # curl reads the bearer headers from stdin (-K -), so no token is in a
       # command line; both are masked before anything could print them.
