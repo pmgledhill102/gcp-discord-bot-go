@@ -1,4 +1,2 @@
 # HEALTHCHECK: Cloud Run ignores it and uses its own probes, and the distroless
 # image has no shell or curl to run one with.
-DS-0026
-AVD-DS-0026

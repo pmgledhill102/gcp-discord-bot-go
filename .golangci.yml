@@ -27,12 +27,6 @@ linters:
   # Narrowed to the one rule and the two files that import it, so an unrelated
   # SA1019 anywhere else still fails the build. Removing this block is an
   # acceptance criterion of #59.
-  exclusions:
-    rules:
-      - linters:
-          - staticcheck
-        text: "SA1019: cloud.google.com/go/pubsub is deprecated"
-        path: "discordbot(_test)?\\.go$"
 
 formatters:
   enable:
