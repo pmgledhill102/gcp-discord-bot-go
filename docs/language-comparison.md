@@ -189,3 +189,5 @@ Figures from crates.io on 2026-11-27. The last three are the REST variant's.
 Go stays. It is in the same tier as Rust, more than two seconds inside the
 deadline at its worst, and keeps this repository in one language that is
 straightforward to maintain. Nothing here argues for a rewrite.
+
+A throwaway line, to show which jobs a text change skips.
