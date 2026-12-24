@@ -92,11 +92,11 @@ jobs:
       # which is also why --fail-on-scan-errors is here.
       - name: TruffleHog
         if: ${{ !cancelled() }}
-        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
         with:
           # The action runs the newest image unless told. Keep in step with the
           # action's own version.
-          version: 3.100.1
+          version: 3.100.2
           extra_args: --fail-on-scan-errors
 
       # Commit subjects, not the PR title: release-please reads each commit on
