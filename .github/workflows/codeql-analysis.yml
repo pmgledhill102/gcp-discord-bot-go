@@ -1,9 +1,11 @@
 name: "CodeQL Analysis"
 
+# Pull requests run this from ci.yml, whose gate is what blocks a merge. The runs
+# on main stay: code scanning compares a pull request with main's results.
 on:
+  workflow_call:
   push:
     branches: [main]
-  pull_request:
   # Re-scan on a schedule so newly published queries are applied to code that
   # has not changed since the last push.
   schedule:
@@ -13,6 +15,7 @@ jobs:
   analyze:
     name: Analyze
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     permissions:
       actions: read
@@ -27,6 +30,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Pin the toolchain to go.mod so autobuild does not fall back to whatever
       # Go version happens to be preinstalled on the runner.
@@ -45,6 +50,26 @@ jobs:
         uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
 
       - name: Perform CodeQL Analysis
+        id: analyze
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           category: "/language:${{ matrix.language }}"
+
+      # The analysis uploads what it finds and passes regardless, so without
+      # this step a finding could not block a merge.
+      - name: Fail on findings
+        env:
+          SARIF: ${{ steps.analyze.outputs.sarif-output }}
+        run: |
+          # A missing or empty results file must not read as "no findings".
+          ls "$SARIF"/*.sarif
+          found=$(jq -r '.runs[].results[]
+            | select((.suppressions // []) | length == 0)
+            | "\(.ruleId) \(.locations[0].physicalLocation | "\(.artifactLocation.uri):\(.region.startLine)") \(.message.text)"' \
+            "$SARIF"/*.sarif)
+          if [ -n "$found" ]; then
+            echo "::error::CodeQL found problems:"
+            printf '%s\n' "$found"
+            exit 1
+          fi
+          echo "CodeQL found nothing."
