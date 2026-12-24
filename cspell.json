@@ -110,6 +110,7 @@
     "rustfmt",
     "rustsec",
     "seanmonstar",
+    "sarif",
     "semgrep",
     "serde",
     "shellcheck",

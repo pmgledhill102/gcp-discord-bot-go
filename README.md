@@ -609,8 +609,8 @@ own commits are newer than the last release, release-please reads them as well a
 commit, so the same change can appear twice in the changelog. That is cosmetic.
 
 A commit whose subject is not a Conventional Commit is not an error to release-please: it is
-silently left out of the version and the changelog. The `Commit messages` check
-([`.github/workflows/commits.yml`](.github/workflows/commits.yml)) fails a pull request that
+silently left out of the version and the changelog. The `Conventional Commits` step
+of [`.github/workflows/ci.yml`](.github/workflows/ci.yml) fails a pull request that
 adds one, so it is reworded before it merges rather than quietly never released.
 
 ### What the version numbers promise

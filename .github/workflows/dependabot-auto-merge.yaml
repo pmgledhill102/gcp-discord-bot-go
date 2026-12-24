@@ -19,6 +19,7 @@ jobs:
   evaluate:
     if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'pmgledhill102/gcp-discord-bot-go'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       eligible: ${{ steps.decide.outputs.eligible }}
     steps:
@@ -96,6 +97,7 @@ jobs:
     needs: evaluate
     if: needs.evaluate.outputs.eligible == 'true' && github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # GITHUB_TOKEN gets nothing; id-token: write lets this job ask the broker.
     permissions:
       id-token: write
