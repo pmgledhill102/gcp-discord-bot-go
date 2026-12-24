@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.3](https://github.com/pmgledhill102/gcp-discord-bot-go/compare/v1.0.2...v1.0.3) (2026-12-24)
+
+
+### Dependencies
+
+* bump the golang builder image to 1.27.5 for five HIGH stdlib CVEs ([857dafd](https://github.com/pmgledhill102/gcp-discord-bot-go/commit/857dafdd3b4c955bcfb0d78009464faeee780a1f))
+* bump the golang builder image to 1.27.5 for five HIGH stdlib CVEs ([#125](https://github.com/pmgledhill102/gcp-discord-bot-go/issues/125)) ([c0fb149](https://github.com/pmgledhill102/gcp-discord-bot-go/commit/c0fb149cdf4b87a3dfd08fb9a6e726f6e8c4e402))
+
 ## [1.0.2](https://github.com/pmgledhill102/gcp-discord-bot-go/compare/v1.0.1...v1.0.2) (2026-12-21)
 
 
