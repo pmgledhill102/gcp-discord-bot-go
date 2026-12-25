@@ -64,8 +64,6 @@ spec:
     # accepts only a subset of the Knative schema, and `gcloud run services
     # replace` rejects what it does not recognise, so a speculative
     # securityContext risks breaking the deploy it is meant to harden.
-    #
-    # nosemgrep: yaml.kubernetes.security.run-as-non-root.run-as-non-root
     spec:
       # Discord has already given up at 3 seconds and retries nothing, so a
       # long timeout only keeps doomed instances alive. This covers the

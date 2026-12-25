@@ -1,0 +1,6 @@
+# zizmor's configuration. The CI step and the pre-commit hook both find it here.
+rules:
+  # zizmor asks for GitHub's newer `$/` self-repository syntax in place of
+  # `./.github/...`. actionlint 1.7.12 rejects it, so local calls stay `./`.
+  self-repository:
+    disable: true

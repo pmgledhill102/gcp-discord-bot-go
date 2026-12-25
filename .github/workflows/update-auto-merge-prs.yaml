@@ -26,7 +26,7 @@ name: Update auto-merge PRs
 on:
   push:
     branches: [main]
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] -- see above; nothing here checks out the PR's code
     branches: [main]
     types: [auto_merge_enabled]
   workflow_dispatch: {}

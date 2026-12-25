@@ -4,7 +4,7 @@ name: Dependabot Auto-merge
 # only main's copy of this file, and on pull_request the run is the PR's own
 # head. Under pull_request_target this job holds a write token, so it must
 # never check out or run the PR's code.
-on: pull_request_target
+on: pull_request_target # zizmor: ignore[dangerous-triggers] -- see above; nothing here checks out or runs the PR's code
 
 # GITHUB_TOKEN stays read-only: fetch-metadata only reads, and both writes use
 # the merger App token from the broker. Raising these grants nothing, and
@@ -95,7 +95,7 @@ jobs:
 
   merge:
     needs: evaluate
-    if: needs.evaluate.outputs.eligible == 'true' && github.actor == 'dependabot[bot]'
+    if: needs.evaluate.outputs.eligible == 'true' && github.actor == 'dependabot[bot]' # zizmor: ignore[bot-conditions] -- the evaluate job also checks the PR's author
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # GITHUB_TOKEN gets nothing; id-token: write lets this job ask the broker.
