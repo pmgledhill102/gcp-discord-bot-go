@@ -40,16 +40,16 @@ repos:
       # formatting hook -- do not add tekwizely/pre-commit-golang alongside it.
       - id: golangci-lint-fmt
 
-  - repo: https://github.com/semgrep/semgrep
-    rev: v1.176.0
+  # Security audit of the workflows, dependabot.yml and local actions. A system
+  # hook, like actionlint: the cloud bootstrap and the Brewfile install the
+  # binary. Offline here; CI runs the audits that need GitHub.
+  - repo: local
     hooks:
-      - id: semgrep
-        # --error because semgrep exits 0 on findings by default, which would
-        # make this gate decorative. pass_filenames: false because pre-commit
-        # hands hooks explicit paths, and explicit paths make semgrep bypass
-        # its own default excludes (notably *_test.go) -- reporting findings CI
-        # never sees.
-        args: ["--config", "auto", "--error"]
+      - id: zizmor
+        name: zizmor
+        language: system
+        entry: zizmor --offline --no-progress --min-severity low .
+        files: ^(\.github/|\.pre-commit-config\.yaml$|(.*/)?action\.ya?ml$)
         pass_filenames: false
 
   # Runs the locally installed hadolint binary (brew install hadolint); the

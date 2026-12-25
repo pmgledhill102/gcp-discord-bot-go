@@ -93,7 +93,6 @@
     "mypy",
     "netcat",
     "netrc",
-    "nosemgrep",
     "nuget",
     "phpdoc",
     "phpstan",
@@ -111,7 +110,6 @@
     "rustsec",
     "seanmonstar",
     "sarif",
-    "semgrep",
     "serde",
     "shellcheck",
     "shfmt",
@@ -131,7 +129,9 @@
     "tseslint",
     "typecheck",
     "vars",
-    "worktree"
+    "worktree",
+    "zizmor",
+    "zizmorcore"
   ],
   "dictionaries": [
     "en_GB",
