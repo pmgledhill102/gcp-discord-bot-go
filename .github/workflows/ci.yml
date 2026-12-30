@@ -93,7 +93,7 @@ jobs:
       # which is also why --fail-on-scan-errors is here.
       - name: TruffleHog
         if: ${{ !cancelled() }}
-        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
+        uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47 # v3.101.0
         with:
           # The action runs the newest image unless told. Keep in step with the
           # action's own version.
